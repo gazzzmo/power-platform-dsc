@@ -1,0 +1,22 @@
+# CODEOWNERS
+# Controls who must approve pull requests that touch each path.
+# Syntax: <path pattern> <GitHub/ADO user or team>
+
+# Default — PP admins must approve anything not covered below
+*                                   @pp-admins
+
+# Environment manifests — environment owner + PP admin
+environments/sales-*.yaml           @sales-pp-owner @pp-admins
+environments/finance-*.yaml         @finance-pp-owner @pp-admins
+environments/hr-*.yaml              @hr-pp-owner @pp-admins
+environments/it-*.yaml              @it-pp-owner @pp-admins
+environments/dev-*.yaml             @dev-pp-owner @pp-admins
+
+# Shared policies — PP admins only
+policies/                           @pp-admins
+
+# Pipeline definitions — PP admins only
+pipelines/                          @pp-admins
+
+# Scripts — PP admins only
+scripts/                            @pp-admins

@@ -1,0 +1,128 @@
+# ============================================================
+# Power Platform Environment Manifest — Sandbox template
+# Schema version: ppd/v1
+# ============================================================
+
+apiVersion: ppd/v1
+kind: PowerPlatformEnvironment
+
+metadata:
+  name: TODO-env-name-sandbox
+  displayName: "TODO - Sandbox"
+  description: "Sandbox environment for TODO team"
+
+  owner:
+    team: TODO-team
+    email: TODO-owner@contoso.com
+    entraGroupId: "TODO-entra-group-guid"
+
+  tags:
+    department: TODO-department
+    costCentre: TODO-cost-centre
+    tier: NonProduction
+    dataClassification: General
+
+  reconciler:
+    enabled: true
+    schedule: "0 */6 * * *"
+    driftAlertChannel: "#pp-governance"
+    approvalRequired: false               # non-prod can auto-apply more aggressively
+
+identity:
+  location: australiasoutheast
+  sku: Sandbox
+  currency: AUD
+  language: 1033
+  domain: TODO-domain-sandbox
+  linkedAzureSubscriptionId: null
+
+dataverse:
+  enabled: true
+
+  audit:
+    enabled: false                        # audit off in sandbox to reduce noise
+    logReadOperations: false
+    retentionDays: 30
+
+  pluginTraceLog: All                     # verbose logging in sandbox
+
+  search:
+    relevanceSearchEnabled: false
+
+  ipRestrictions:
+    enabled: false
+    allowedRanges: []
+
+  storageCapacityAlertThreshold: 90
+
+access:
+  securityGroup:
+    entraGroupId: "TODO-sandbox-security-group-guid"
+    displayName: "TODO sandbox security group"
+
+  dataverseTeams:
+    - teamName: "TODO Team - All Makers"
+      entraGroupId: "TODO-makers-group-guid"
+      membershipType: Members
+      securityRoles:
+        - "System Administrator"          # broader permissions in sandbox
+      reconcilePolicy: CreateOrUpdate
+
+  applicationUsers:
+    - clientId: "TODO-spn-client-id"
+      displayName: "TODO Pipeline SPN"
+      securityRoles:
+        - "System Administrator"
+
+governance:
+  dlpPolicies:
+    - ref: baseline-tenant-dlp
+      scope: inherited
+    - ref: sandbox-permissive-dlp         # more permissive policy for dev/test
+      scope: environment
+
+  managedEnvironment:
+    enabled: false                        # managed env not required for sandbox
+
+    sharing:
+      mode: NoLimit
+      maxShareLimit: 0
+
+    solutionChecker:
+      enforcement: None
+
+    welcomeContent:
+      enabled: false
+      url: null
+
+    weeklyDigest:
+      enabled: false
+
+    aiFeatures:
+      crossGeographyDataMovement: Disabled
+      bingSearchEnabled: false
+
+    ipCookieBinding:
+      enabled: false
+
+solutions: []
+
+configuration:
+  environmentVariables: []
+  connectionReferences: []
+
+lifecycle:
+  decommissionDate: null
+
+  decommissionPolicy:
+    preDecommissionNotificationDays: 14
+    requireApproval: false                # sandbox decommission needs less ceremony
+    backupBeforeDelete: false
+    backupDestination: null
+
+  sandboxRefresh:
+    enabled: false
+    sourceEnvironmentRef: null            # e.g. "sales-prod" — refresh from production
+    schedule: "0 2 1 * *"               # monthly at 2am on 1st (when enabled)
+
+overrides: []

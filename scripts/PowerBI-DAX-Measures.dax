@@ -1,0 +1,218 @@
+# Power BI Semantic Model — DAX Measures Reference
+# ============================================================
+# Copy these measures into your Power BI Desktop model.
+# Data source: Dataverse (DirectQuery) on the governance hub environment.
+#
+# Tables required:
+#   pp_environment         — one row per managed environment
+#   pp_reconcilerrun       — one row per reconciler run
+#   pp_deltaitem           — one row per delta item per run
+#   pp_compliancesnapshot  — one row per environment per run (pre-aggregated)
+#   pp_approvalrequest     — one row per approval request
+#   pp_approvaldecision    — one row per approval decision
+# ============================================================
+
+
+# ─────────────────────────────────────────────────────────
+# BASE COUNTS
+# ─────────────────────────────────────────────────────────
+
+[Total Environments] =
+DISTINCTCOUNT ( pp_environment[pp_environmentid] )
+
+[Compliant Environments] =
+CALCULATE (
+    DISTINCTCOUNT ( pp_environment[pp_environmentid] ),
+    pp_environment[pp_iscurrentlycompliant] = TRUE ()
+)
+
+[Non-Compliant Environments] =
+[Total Environments] - [Compliant Environments]
+
+[Total Runs] =
+COUNTROWS ( pp_reconcilerrun )
+
+[Total Delta Items] =
+COUNTROWS ( pp_deltaitem )
+
+
+# ─────────────────────────────────────────────────────────
+# COMPLIANCE RATE
+# ─────────────────────────────────────────────────────────
+
+[Compliance Rate] =
+DIVIDE ( [Compliant Environments], [Total Environments], 0 )
+
+[Compliance Rate Label] =
+FORMAT ( [Compliance Rate], "0.0%" )
+
+-- Point-in-time rate from snapshots — works across any date filter
+[Compliance Rate (Historical)] =
+VAR LatestSnapshotPerEnv =
+    SUMMARIZE (
+        pp_compliancesnapshot,
+        pp_compliancesnapshot[pp_environmentid],
+        "IsCompliant", LASTNONBLANK (
+            pp_compliancesnapshot[pp_iscompliant],
+            1
+        )
+    )
+RETURN
+DIVIDE (
+    COUNTROWS ( FILTER ( LatestSnapshotPerEnv, [IsCompliant] = TRUE () ) ),
+    COUNTROWS ( LatestSnapshotPerEnv ),
+    0
+)
+
+[Compliance Rate WoW] =
+VAR CurrentRate =
+    CALCULATE ( [Compliance Rate (Historical)], DATESINPERIOD ( pp_compliancesnapshot[pp_snapshottimeUtc], TODAY (), -7, DAY ) )
+VAR LastWeekRate =
+    CALCULATE ( [Compliance Rate (Historical)], DATESINPERIOD ( pp_compliancesnapshot[pp_snapshottimeUtc], TODAY () - 7, -7, DAY ) )
+RETURN
+CurrentRate - LastWeekRate
+
+[WoW Direction] =
+VAR Change = [Compliance Rate WoW]
+RETURN IF ( Change > 0, "▲", IF ( Change < 0, "▼", "─" ) )
+
+[WoW Label] =
+[WoW Direction] & " " & FORMAT ( ABS ( [Compliance Rate WoW] ), "0.0%" ) & " vs last week"
+
+
+# ─────────────────────────────────────────────────────────
+# DRIFT METRICS
+# ─────────────────────────────────────────────────────────
+
+[Auto-Applied Changes] =
+CALCULATE (
+    COUNTROWS ( pp_deltaitem ),
+    pp_deltaitem[pp_severity] = "AutoApply",
+    pp_deltaitem[pp_success]  = TRUE ()
+)
+
+[Pending Approvals] =
+CALCULATE (
+    COUNTROWS ( pp_approvalrequest ),
+    pp_approvalrequest[pp_status] = "Pending"
+)
+
+[Active Flags] =
+CALCULATE (
+    COUNTROWS ( pp_deltaitem ),
+    pp_deltaitem[pp_severity]   = "FlagOnly",
+    pp_deltaitem[pp_suppressed] = FALSE ()
+)
+
+[Suppressed Items] =
+CALCULATE (
+    COUNTROWS ( pp_deltaitem ),
+    pp_deltaitem[pp_suppressed] = TRUE ()
+)
+
+[Failed Apply Attempts] =
+CALCULATE (
+    COUNTROWS ( pp_deltaitem ),
+    pp_deltaitem[pp_success] = FALSE ()
+)
+
+[Drift Count This Week] =
+CALCULATE (
+    COUNTROWS ( FILTER ( pp_deltaitem, pp_deltaitem[pp_severity] <> "None" ) ),
+    DATESINPERIOD ( pp_reconcilerrun[pp_startedat], TODAY (), -7, DAY )
+)
+
+[Drift Count Last Week] =
+CALCULATE (
+    COUNTROWS ( FILTER ( pp_deltaitem, pp_deltaitem[pp_severity] <> "None" ) ),
+    DATESINPERIOD ( pp_reconcilerrun[pp_startedat], TODAY () - 7, -7, DAY )
+)
+
+[Drift Count Trend] =
+[Drift Count This Week] - [Drift Count Last Week]
+
+
+# ─────────────────────────────────────────────────────────
+# TIME-TO-CONVERGENCE
+# ─────────────────────────────────────────────────────────
+
+-- How long was the environment drifting before the fix run?
+[Avg Drift Window (Hours)] =
+VAR DriftWindows =
+    ADDCOLUMNS (
+        FILTER ( pp_reconcilerrun, pp_reconcilerrun[pp_appliedcount] > 0 ),
+        "DriftHours",
+        VAR CurrentRunStart = pp_reconcilerrun[pp_startedat]
+        VAR PriorCompliantRun =
+            CALCULATE (
+                MAX ( pp_reconcilerrun[pp_endedat] ),
+                FILTER (
+                    ALL ( pp_reconcilerrun ),
+                    pp_reconcilerrun[pp_environmentid] = EARLIER ( pp_reconcilerrun[pp_environmentid] )
+                    && pp_reconcilerrun[pp_iscompliant] = TRUE ()
+                    && pp_reconcilerrun[pp_endedat] < CurrentRunStart
+                )
+            )
+        RETURN IF ( NOT ISBLANK ( PriorCompliantRun ), DATEDIFF ( PriorCompliantRun, CurrentRunStart, HOUR ) )
+    )
+RETURN
+AVERAGEX ( FILTER ( DriftWindows, NOT ISBLANK ( [DriftHours] ) ), [DriftHours] )
+
+[Avg Drift Window Label] =
+VAR Hours = [Avg Drift Window (Hours)]
+RETURN IF ( Hours < 24, FORMAT ( Hours, "0.0" ) & "h", FORMAT ( Hours / 24, "0.0" ) & "d" )
+
+[Avg Approval Time (Hours)] =
+AVERAGEX (
+    FILTER ( pp_approvalrequest, pp_approvalrequest[pp_status] IN { "Approved", "Rejected" } ),
+    DATEDIFF ( pp_approvalrequest[pp_requestedat], pp_approvalrequest[pp_decidedat], HOUR )
+)
+
+[Oldest Pending Approval (Hours)] =
+CALCULATE (
+    DATEDIFF ( MIN ( pp_approvalrequest[pp_requestedat] ), NOW (), HOUR ),
+    pp_approvalrequest[pp_status] = "Pending"
+)
+
+
+# ─────────────────────────────────────────────────────────
+# RUN OUTCOMES
+# ─────────────────────────────────────────────────────────
+
+[Successful Runs] =
+CALCULATE ( COUNTROWS ( pp_reconcilerrun ), pp_reconcilerrun[pp_outcome] = "Success" )
+
+[Halted Runs] =
+CALCULATE ( COUNTROWS ( pp_reconcilerrun ), pp_reconcilerrun[pp_outcome] = "HaltedOnFlags" )
+
+[Run Success Rate] =
+DIVIDE ( [Successful Runs] + CALCULATE ( COUNTROWS ( pp_reconcilerrun ), pp_reconcilerrun[pp_outcome] = "NothingToDo" ), [Total Runs], 0 )
+
+[Last Run Timestamp] =
+CALCULATE ( MAX ( pp_reconcilerrun[pp_endedat] ), ALLEXCEPT ( pp_reconcilerrun, pp_reconcilerrun[pp_environmentid] ) )
+
+
+# ─────────────────────────────────────────────────────────
+# DOMAIN BREAKDOWN
+# ─────────────────────────────────────────────────────────
+
+-- Use these as a table visual with pp_deltaitem[pp_domain] on rows
+
+[Drift Count by Domain] =
+CALCULATE (
+    COUNTROWS ( pp_deltaitem ),
+    pp_deltaitem[pp_severity] <> "None",
+    pp_deltaitem[pp_suppressed] = FALSE ()
+)
+
+[Auto-Apply Count by Domain] =
+CALCULATE (
+    COUNTROWS ( pp_deltaitem ),
+    pp_deltaitem[pp_severity] = "AutoApply"
+)
+
+[Flag Count by Domain] =
+CALCULATE (
+    COUNTROWS ( pp_deltaitem ),
+    pp_deltaitem[pp_severity] = "FlagOnly"
+)

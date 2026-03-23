@@ -1,0 +1,157 @@
+# pipelines/decommission.yml
+# Environment teardown pipeline.
+# Always approval-gated, always backs up first.
+
+trigger: none
+
+parameters:
+  - name: environmentId
+    type: string
+  - name: manifestPath
+    type: string
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - group: pp-governance-secrets
+
+stages:
+
+  - stage: PreChecks
+    displayName: "Pre-decommission checks"
+    jobs:
+      - job: Checks
+        steps:
+          - checkout: self
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+          - task: PowerShell@2
+            displayName: "Check for dependent environments"
+            name: PreCheck
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1 -Force
+                $envId     = "${{ parameters.environmentId }}"
+                $manifests = Get-ChildItem ./environments/*.yaml | ForEach-Object { Import-Manifest $_.FullName }
+                $dependents = $manifests | Where-Object { $_.lifecycle.sandboxRefresh.sourceEnvironmentRef -eq $envId }
+
+                if ($dependents.Count -gt 0) {
+                  Write-Error "Cannot decommission — referenced by: $($dependents.metadata.name -join ', ')"
+                  exit 1
+                }
+
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                Write-Host "##vso[task.setvariable variable=OwnerEmail;isOutput=true]$($manifest.metadata.owner.email)"
+                Write-Host "Pre-checks passed"
+
+  - stage: Approve
+    displayName: "Decommission approval"
+    dependsOn: PreChecks
+    jobs:
+      - job: WaitForApproval
+        pool: server
+        timeoutInMinutes: 2880
+        steps:
+          - task: ManualValidation@0
+            displayName: "Approve decommission"
+            inputs:
+              notifyUsers: |
+                $(stageDependencies.PreChecks.Checks.outputs['PreCheck.OwnerEmail'])
+                $(PowerPlatformAdminEmail)
+              instructions: |
+                ENVIRONMENT DECOMMISSION REQUEST — THIS ACTION IS IRREVERSIBLE
+
+                Environment: ${{ parameters.environmentId }}
+
+                Before approving, verify:
+                  - All users and stakeholders have been notified
+                  - Required data has been exported
+                  - No dependent systems remain connected
+                  - Decommission is approved by environment owner
+
+                Approval expires in 48 hours. If not approved, the request is cancelled.
+              onTimeout: reject
+
+  - stage: Decommission
+    displayName: "Decommission"
+    dependsOn: Approve
+    condition: succeeded('Approve')
+    jobs:
+
+      - job: Backup
+        displayName: "Take final backup"
+        steps:
+          - checkout: self
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+          - task: PowerShell@2
+            displayName: "Backup environment"
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1 -Force
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                $token    = Get-ClientCredentialToken -TenantId "$(TenantId)" -ClientId "$(SpnClientId)" -ClientSecret "$(SpnClientSecret)" -Audience "https://api.bap.microsoft.com"
+
+                if ($manifest.lifecycle.decommissionPolicy.backupBeforeDelete) {
+                  Write-Host "Initiating environment backup..."
+                  # Backup via BAP API
+                  $body = @{
+                    backupRequestMetadata = @{
+                      label       = "Pre-decommission backup $(Get-Date -Format 'yyyyMMdd')"
+                      description = "Automated backup before environment decommission"
+                    }
+                  }
+                  Invoke-BapApi -Method POST `
+                    -Path "providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$($manifest.metadata.name)/backup" `
+                    -ApiVersion "2021-04-01" -Token $token -Body $body
+                  Write-Host "Backup initiated"
+                }
+
+      - job: Delete
+        displayName: "Delete environment"
+        dependsOn: Backup
+        steps:
+          - checkout: self
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+          - task: PowerShell@2
+            displayName: "Delete environment"
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1 -Force
+                $token = Get-ClientCredentialToken -TenantId "$(TenantId)" -ClientId "$(SpnClientId)" -ClientSecret "$(SpnClientSecret)" -Audience "https://api.bap.microsoft.com"
+
+                Invoke-BapApi -Method DELETE `
+                  -Path "providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/${{ parameters.environmentId }}" `
+                  -ApiVersion "2021-04-01" -Token $token
+
+                Write-Host "Environment deleted: ${{ parameters.environmentId }}"
+
+          - task: PowerShell@2
+            displayName: "Archive manifest in git"
+            inputs:
+              targetType: inline
+              script: |
+                git config user.email "reconciler@contoso.com"
+                git config user.name  "PP Reconciler"
+
+                $archivePath = "environments/archived/${{ parameters.environmentId }}-$(Get-Date -Format 'yyyyMMdd').yaml"
+                New-Item -ItemType Directory -Path "environments/archived" -Force | Out-Null
+                git mv "environments/${{ parameters.environmentId }}.yaml" $archivePath
+                git commit -m "chore: archive manifest for decommissioned environment ${{ parameters.environmentId }}"
+                git push
+
+                Write-Host "Manifest archived to $archivePath"

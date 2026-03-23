@@ -1,0 +1,95 @@
+# pipelines/scheduler.yml
+# Main entry point — runs on push to main and on a schedule.
+# Determines execution mode for each manifest and dispatches
+# to the appropriate sub-pipeline.
+
+trigger:
+  branches:
+    include: [ main ]
+  paths:
+    include:
+      - environments/**
+      - policies/**
+
+schedules:
+  - cron: "0 */6 * * *"
+    displayName: "Scheduled reconcile sweep"
+    branches:
+      include: [ main ]
+    always: true
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - group: pp-governance-secrets
+  - name: MANIFESTS_DIR
+    value: $(Build.SourcesDirectory)/environments
+
+steps:
+  - checkout: self
+    fetchDepth: 0
+
+  - task: PowerShell@2
+    displayName: "Install dependencies"
+    inputs:
+      targetType: inline
+      script: |
+        Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+        Install-Module Microsoft.PowerApps.Administration.PowerShell -Force -Scope CurrentUser
+        Install-Module Az.KeyVault -Force -Scope CurrentUser
+
+  - task: PowerShell@2
+    displayName: "Acquire tokens"
+    inputs:
+      targetType: inline
+      script: |
+        Import-Module $(Build.SourcesDirectory)/scripts/Helpers.psm1 -Force
+
+        $tokens = Get-AllTokens `
+          -TenantId      "$(TenantId)" `
+          -ClientId      "$(SpnClientId)" `
+          -ClientSecret  "$(SpnClientSecret)"
+
+        foreach ($key in $tokens.Keys) {
+          Write-Host "##vso[task.setvariable variable=Token_$key;issecret=true]$($tokens[$key])"
+        }
+
+  - task: PowerShell@2
+    displayName: "Detect changed files"
+    inputs:
+      targetType: inline
+      script: |
+        Import-Module $(Build.SourcesDirectory)/scripts/Scheduler.psm1 -Force
+
+        $changed = Get-ChangedManifestFiles -BuildReason "$(Build.Reason)"
+        $changedJson = $changed | ConvertTo-Json -Compress
+        Write-Host "Changed files: $changedJson"
+        Write-Host "##vso[task.setvariable variable=ChangedFiles]$changedJson"
+
+  - task: PowerShell@2
+    displayName: "Run scheduler"
+    env:
+      TOKEN_BAP:            $(Token_bap)
+      TOKEN_POWERPLATFORM:  $(Token_powerplatform)
+      TOKEN_DATAVERSE:      $(Token_dataverse)
+      ORGANIZATION_URL:     $(System.CollectionUri)
+      PROJECT_NAME:         $(System.TeamProject)
+      SYSTEM_ACCESSTOKEN:   $(System.AccessToken)
+      BUILD_DEFINITION_ID:  $(System.DefinitionId)
+      PIPELINE_ID_BOOTSTRAP:    $(PipelineIdBootstrap)
+      PIPELINE_ID_RECONCILE:    $(PipelineIdReconcile)
+      PIPELINE_ID_DECOMMISSION: $(PipelineIdDecommission)
+      GOVERNANCE_ALERT_WEBHOOK: $(GovernanceAlertWebhook)
+    inputs:
+      targetType: inline
+      script: |
+        Import-Module $(Build.SourcesDirectory)/scripts/Helpers.psm1   -Force
+        Import-Module $(Build.SourcesDirectory)/scripts/Scheduler.psm1 -Force
+
+        $changedFiles = '$(ChangedFiles)' | ConvertFrom-Json
+
+        Invoke-Scheduler `
+          -ManifestsDir "$(MANIFESTS_DIR)" `
+          -BuildReason  "$(Build.Reason)" `
+          -ChangedFiles $changedFiles

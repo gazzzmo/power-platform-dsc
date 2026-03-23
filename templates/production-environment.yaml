@@ -1,0 +1,205 @@
+# ============================================================
+# Power Platform Environment Manifest — Production template
+# Schema version: ppd/v1
+#
+# Copy this file to /environments/<your-env-name>.yaml
+# and fill in the values marked with TODO.
+# ============================================================
+
+apiVersion: ppd/v1
+kind: PowerPlatformEnvironment
+
+# ------------------------------------------------------------
+# METADATA — administrative context, not reconciled
+# ------------------------------------------------------------
+metadata:
+  name: TODO-env-name                     # unique slug, e.g. sales-prod (no spaces)
+  displayName: "TODO - Display Name"      # shown in admin centre
+  description: "TODO description"
+
+  owner:
+    team: TODO-team                        # logical team name
+    email: TODO-owner@contoso.com
+    entraGroupId: "TODO-entra-group-guid"  # group that owns manifest PRs
+
+  tags:
+    department: TODO-department
+    costCentre: TODO-cost-centre
+    tier: Production                       # Production | NonProduction | Developer
+    dataClassification: General            # General | Restricted | Confidential
+
+  reconciler:
+    enabled: true
+    schedule: "0 */6 * * *"              # cron — every 6 hours
+    driftAlertChannel: "#pp-governance"   # Teams/Slack channel
+    approvalRequired: true
+
+# ------------------------------------------------------------
+# IDENTITY — immutable after creation
+# The reconciler flags mismatches but will NOT auto-correct.
+# ------------------------------------------------------------
+identity:
+  location: australiasoutheast            # Power Platform region
+  sku: Production                         # Production | Sandbox | Trial | Developer
+  currency: AUD
+  language: 1033                          # LCID — 1033 = English (US)
+  domain: TODO-domain                     # <domain>.crm6.dynamics.com — must be globally unique
+  linkedAzureSubscriptionId: null         # optional
+
+# ------------------------------------------------------------
+# DATAVERSE
+# ------------------------------------------------------------
+dataverse:
+  enabled: true
+
+  audit:
+    enabled: true
+    logReadOperations: false
+    retentionDays: 90
+
+  pluginTraceLog: Exception               # Off | Exception | All
+
+  search:
+    relevanceSearchEnabled: true
+
+  ipRestrictions:
+    enabled: false
+    allowedRanges: []
+
+  storageCapacityAlertThreshold: 80
+
+# ------------------------------------------------------------
+# ACCESS CONTROL
+# ------------------------------------------------------------
+access:
+  securityGroup:
+    entraGroupId: "TODO-security-group-guid"
+    displayName: "TODO security group display name"
+
+  dataverseTeams:
+    - teamName: "TODO Team - Makers"
+      entraGroupId: "TODO-makers-group-guid"
+      membershipType: Members             # Members | MembersAndGuests
+      securityRoles:
+        - "Basic User"
+        - "Environment Maker"
+      reconcilePolicy: CreateOrUpdate
+
+    - teamName: "TODO Team - Admins"
+      entraGroupId: "TODO-admins-group-guid"
+      membershipType: Members
+      securityRoles:
+        - "System Administrator"
+      reconcilePolicy: CreateOrUpdate
+
+  applicationUsers:
+    - clientId: "TODO-spn-client-id"
+      displayName: "TODO Pipeline SPN"
+      securityRoles:
+        - "System Administrator"
+
+# ------------------------------------------------------------
+# GOVERNANCE
+# ------------------------------------------------------------
+governance:
+  dlpPolicies:
+    - ref: baseline-tenant-dlp
+      scope: inherited
+    - ref: TODO-team-dlp                  # replace with your team's DLP policy ref
+      scope: environment
+
+  managedEnvironment:
+    enabled: true
+
+    sharing:
+      mode: ExcludeSharingToSecurityGroups
+      maxShareLimit: 0
+
+    solutionChecker:
+      enforcement: Warn                   # None | Warn | Block
+
+    welcomeContent:
+      enabled: true
+      url: "https://wiki.contoso.com/power-platform/TODO-team"
+
+    weeklyDigest:
+      enabled: true
+
+    aiFeatures:
+      crossGeographyDataMovement: Disabled
+      bingSearchEnabled: false
+
+    ipCookieBinding:
+      enabled: false
+
+# ------------------------------------------------------------
+# SOLUTIONS — remove section if no managed solutions required
+# ------------------------------------------------------------
+solutions: []
+# Example:
+# solutions:
+#   - solutionUniqueName: MyCoreSolution
+#     displayName: "My Core Solution"
+#     version: "1.0.0"
+#     managed: true
+#     source:
+#       type: AzureBlob
+#       uri: "https://mystorage.blob.core.windows.net/solutions/MyCore_1_0_0.zip"
+#     upgradeStrategy: ManagedUpgrade     # ManagedUpgrade | StageAndUpgrade
+#     reconcilePolicy:
+#       onVersionMismatch: Upgrade        # Upgrade | Alert | Ignore
+#       onMissing: Install                # Install | Alert
+#       onExcessVersion: Ignore
+
+# ------------------------------------------------------------
+# CONFIGURATION
+# ------------------------------------------------------------
+configuration:
+  environmentVariables: []
+# Example:
+#   environmentVariables:
+#     - schemaName: contoso_MyAPIEndpoint
+#       value: "https://api.contoso.com/v1"
+#       type: String                      # String | Number | Boolean | JSON | Secret
+#
+#     - schemaName: contoso_MyAPIKey
+#       type: Secret
+#       valueRef:
+#         keyVault: "kv-pp-governance"
+#         secretName: "my-api-key-prod"
+
+  connectionReferences: []
+
+# ------------------------------------------------------------
+# LIFECYCLE
+# ------------------------------------------------------------
+lifecycle:
+  decommissionDate: null                  # ISO date string when ready, e.g. "2027-06-30"
+
+  decommissionPolicy:
+    preDecommissionNotificationDays: 30
+    requireApproval: true
+    backupBeforeDelete: true
+    backupDestination: "https://mystorage.blob.core.windows.net/backups"
+
+  sandboxRefresh:
+    enabled: false
+    sourceEnvironmentRef: null
+    schedule: null
+
+# ------------------------------------------------------------
+# OVERRIDES — time-bound governance exceptions
+# ------------------------------------------------------------
+overrides: []
+# Example:
+# overrides:
+#   - id: OVR-2026-001
+#     description: "Temporary HTTP connector access for migration project"
+#     approvedBy: "admin@contoso.com"
+#     approvedDate: "2026-03-01"
+#     expiresDate: "2026-04-01"
+#     effect:
+#       type: DlpPolicyException
+#       policyRef: restrict-http-connectors
+#       connectors:
+#         - shared_http

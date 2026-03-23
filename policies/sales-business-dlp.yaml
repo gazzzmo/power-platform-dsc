@@ -1,0 +1,38 @@
+# ============================================================
+# DLP Policy Template — Sales Business
+# Scope: Environment-scoped (applied per manifest reference)
+# ============================================================
+
+apiVersion: ppd/v1
+kind: DlpPolicy
+
+metadata:
+  name: sales-business-dlp
+  displayName: "Sales Business DLP Policy"
+  description: "Extended business connector access for Sales environments."
+  managedBy: pp-admins
+  scope: environment
+
+spec:
+  schemaVersion: "2018-11-01"
+  environmentType: OnlyEnvironments       # scoped — reconciler manages env membership
+
+  businessConnectors:
+    - shared_sharepointonline
+    - shared_office365
+    - shared_office365users
+    - shared_teams
+    - shared_onedriveforbusiness
+    - shared_dynamicscrmonline
+    - shared_commondataserviceforapps
+    - shared_salesforce                   # additional: Sales-specific
+    - shared_docusign                     # additional: contract signing
+
+  nonBusinessConnectors:
+    - shared_twitter
+    - shared_linkedin
+
+  blockedConnectors: []
+
+  httpConnectors:
+    action: NonBusinessData

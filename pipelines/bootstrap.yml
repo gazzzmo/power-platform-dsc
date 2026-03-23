@@ -1,0 +1,337 @@
+# pipelines/bootstrap.yml
+# Full environment provisioning pipeline.
+# Triggered by the scheduler when a new manifest is detected.
+# Production environments require manual approval before provisioning.
+
+trigger: none
+
+parameters:
+  - name: environmentId
+    type: string
+  - name: manifestPath
+    type: string
+  - name: dataverseUrl
+    type: string
+    default: ''
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - group: pp-governance-secrets
+
+stages:
+
+  # ─────────────────────────────────────────────────────────
+  # Stage 1: Plan — validate and dry-run
+  # ─────────────────────────────────────────────────────────
+  - stage: Plan
+    displayName: "Validate and plan"
+    jobs:
+      - job: GeneratePlan
+        steps:
+          - checkout: self
+
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: |
+                Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+                Install-Module Az.KeyVault -Force -Scope CurrentUser
+
+          - task: PowerShell@2
+            displayName: "Validate manifest schema"
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1 -Force
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                $errors   = Test-ManifestSchema -Manifest $manifest
+
+                if ($errors.Count -gt 0) {
+                  $errors | ForEach-Object { Write-Error $_ }
+                  exit 1
+                }
+
+                Write-Host "Manifest valid: $($manifest.metadata.name)"
+                Write-Host "  SKU:      $($manifest.identity.sku)"
+                Write-Host "  Location: $($manifest.identity.location)"
+                Write-Host "  Domain:   $($manifest.identity.domain)"
+                Write-Host "  Tier:     $($manifest.metadata.tags.tier)"
+
+                # Export tier for approval stage condition
+                Write-Host "##vso[task.setvariable variable=ManifestTier;isOutput=true]$($manifest.metadata.tags.tier)"
+                Write-Host "##vso[task.setvariable variable=OwnerEmail;isOutput=true]$($manifest.metadata.owner.email)"
+            name: ValidateStep
+
+          - task: PowerShell@2
+            displayName: "Check domain availability"
+            env:
+              TOKEN_BAP: $(Token_bap_temp)
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1 -Force
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                $token    = Get-ClientCredentialToken -TenantId "$(TenantId)" -ClientId "$(SpnClientId)" -ClientSecret "$(SpnClientSecret)" -Audience "https://api.bap.microsoft.com"
+                $available = Test-DomainAvailability -Domain $manifest.identity.domain -Token $token
+                if (-not $available) {
+                  Write-Error "Domain '$($manifest.identity.domain)' is unavailable. Update the manifest."
+                  exit 1
+                }
+                Write-Host "Domain available: $($manifest.identity.domain)"
+
+          - task: PowerShell@2
+            displayName: "Check tenant capacity"
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1 -Force
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                if ($manifest.dataverse.enabled) {
+                  $token    = Get-ClientCredentialToken -TenantId "$(TenantId)" -ClientId "$(SpnClientId)" -ClientSecret "$(SpnClientSecret)" -Audience "https://api.bap.microsoft.com"
+                  $capacity = Get-TenantCapacity -Token $token
+                  Write-Host "Available capacity: $($capacity.AvailableGB) GB"
+                  if ($capacity.AvailableGB -lt 1) {
+                    Write-Error "Insufficient database capacity ($($capacity.AvailableGB) GB). 1 GB required."
+                    exit 1
+                  }
+                }
+
+  # ─────────────────────────────────────────────────────────
+  # Stage 2: Approval gate (Production only)
+  # ─────────────────────────────────────────────────────────
+  - stage: Approve
+    displayName: "Approval gate (Production)"
+    dependsOn: Plan
+    condition: |
+      and(
+        succeeded('Plan'),
+        eq(stageDependencies.Plan.GeneratePlan.outputs['ValidateStep.ManifestTier'], 'Production')
+      )
+    jobs:
+      - job: WaitForApproval
+        pool: server
+        timeoutInMinutes: 1440
+        steps:
+          - task: ManualValidation@0
+            displayName: "Approve production bootstrap"
+            inputs:
+              notifyUsers: $(stageDependencies.Plan.GeneratePlan.outputs['ValidateStep.OwnerEmail'])
+              instructions: |
+                A new PRODUCTION Power Platform environment is being provisioned.
+
+                Environment: ${{ parameters.environmentId }}
+                Manifest:    ${{ parameters.manifestPath }}
+
+                Please review the plan before approving.
+                Approval expires in 24 hours.
+              onTimeout: reject
+
+  # ─────────────────────────────────────────────────────────
+  # Stage 3: Provision
+  # ─────────────────────────────────────────────────────────
+  - stage: Provision
+    displayName: "Provision environment"
+    dependsOn:
+      - Plan
+      - Approve
+    condition: |
+      and(
+        succeeded('Plan'),
+        in(dependencies.Approve.result, 'Succeeded', 'Skipped')
+      )
+    jobs:
+
+      - job: CreateEnvironment
+        displayName: "Create environment"
+        timeoutInMinutes: 30
+        steps:
+          - checkout: self
+
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+
+          - task: PowerShell@2
+            displayName: "Create PP environment + Dataverse"
+            name: CreateEnv
+            env:
+              TENANT_ID:      $(TenantId)
+              SPN_CLIENT_ID:  $(SpnClientId)
+              SPN_SECRET:     $(SpnClientSecret)
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1 -Force
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+
+                $token = Get-ClientCredentialToken -TenantId $env:TENANT_ID -ClientId $env:SPN_CLIENT_ID -ClientSecret $env:SPN_SECRET -Audience "https://api.bap.microsoft.com"
+
+                $body = @{
+                  location   = $manifest.identity.location
+                  properties = @{
+                    displayName    = $manifest.metadata.displayName
+                    environmentSku = $manifest.identity.sku
+                    domainName     = $manifest.identity.domain
+                    linkedEnvironmentMetadata = if($manifest.dataverse.enabled){@{baseLanguage=$manifest.identity.language;currency=@{code=$manifest.identity.currency}}}else{$null}
+                  }
+                }
+
+                $result = Invoke-BapApi -Method POST -Path "providers/Microsoft.BusinessAppPlatform/scopes/admin/environments" -ApiVersion "2021-04-01" -Token $token -Body $body
+                $envId  = $result.name
+                Write-Host "##vso[task.setvariable variable=EnvironmentId;isOutput=true]$envId"
+                Write-Host "Environment created: $envId"
+
+                # Poll until ready
+                $deadline = [datetime]::UtcNow.AddMinutes(25)
+                while ([datetime]::UtcNow -lt $deadline) {
+                  Start-Sleep -Seconds 30
+                  $status = Invoke-BapApi -Method GET -Path "providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$envId" -ApiVersion "2021-04-01" -Token $token
+                  $state  = $status.properties.states.management.id
+                  Write-Host "  State: $state"
+                  if ($state -eq 'Ready') { Write-Host "Environment ready"; break }
+                  if ($state -in @('Failed','Deleted')) { throw "Environment entered state: $state" }
+                }
+
+      - job: ApplyGovernance
+        displayName: "Apply governance"
+        dependsOn: CreateEnvironment
+        variables:
+          envId: $[ dependencies.CreateEnvironment.outputs['CreateEnv.EnvironmentId'] ]
+        steps:
+          - checkout: self
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+          - task: PowerShell@2
+            displayName: "Enable managed env + security group + DLP"
+            env:
+              TENANT_ID:     $(TenantId)
+              SPN_CLIENT_ID: $(SpnClientId)
+              SPN_SECRET:    $(SpnClientSecret)
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1   -Force
+                Import-Module ./scripts/ApplyLayer.psm1 -Force
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                $tokens   = Get-AllTokens -TenantId $env:TENANT_ID -ClientId $env:SPN_CLIENT_ID -ClientSecret $env:SPN_SECRET
+                $tokens['envId'] = "$(envId)"
+
+                if ($manifest.governance.managedEnvironment.enabled) {
+                  Enable-ManagedEnvironment -Tokens $tokens -DataverseUrl ""
+                }
+                if ($manifest.access.securityGroup.entraGroupId) {
+                  Set-EnvironmentSecurityGroup -EntraGroupId $manifest.access.securityGroup.entraGroupId -Tokens $tokens -DataverseUrl ""
+                }
+
+      - job: ApplyDataverse
+        displayName: "Configure Dataverse"
+        dependsOn: ApplyGovernance
+        variables:
+          envId: $[ dependencies.CreateEnvironment.outputs['CreateEnv.EnvironmentId'] ]
+        steps:
+          - checkout: self
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+          - task: PowerShell@2
+            displayName: "Create group teams + app users"
+            env:
+              TENANT_ID:     $(TenantId)
+              SPN_CLIENT_ID: $(SpnClientId)
+              SPN_SECRET:    $(SpnClientSecret)
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1   -Force
+                Import-Module ./scripts/ApplyLayer.psm1 -Force
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                $tokens   = Get-AllTokens -TenantId $env:TENANT_ID -ClientId $env:SPN_CLIENT_ID -ClientSecret $env:SPN_SECRET
+                $dvUrl    = "${{ parameters.dataverseUrl }}"
+
+                foreach ($team in $manifest.access.dataverseTeams) {
+                  New-DataverseGroupTeam -TeamName $team.teamName -EntraGroupId $team.entraGroupId `
+                    -MembershipType $team.membershipType -SecurityRoles $team.securityRoles `
+                    -Tokens $tokens -DataverseUrl $dvUrl
+                }
+
+      - job: ApplyConfiguration
+        displayName: "Apply configuration"
+        dependsOn: ApplyDataverse
+        steps:
+          - checkout: self
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+          - task: PowerShell@2
+            displayName: "Set environment variables"
+            env:
+              TENANT_ID:     $(TenantId)
+              SPN_CLIENT_ID: $(SpnClientId)
+              SPN_SECRET:    $(SpnClientSecret)
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1   -Force
+                Import-Module ./scripts/ApplyLayer.psm1 -Force
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                $tokens   = Get-AllTokens -TenantId $env:TENANT_ID -ClientId $env:SPN_CLIENT_ID -ClientSecret $env:SPN_SECRET
+                $dvUrl    = "${{ parameters.dataverseUrl }}"
+
+                foreach ($envVar in $manifest.configuration.environmentVariables) {
+                  Set-EnvironmentVariable -VariableDef $envVar -Tokens $tokens -DataverseUrl $dvUrl
+                }
+
+  # ─────────────────────────────────────────────────────────
+  # Stage 4: Verify
+  # ─────────────────────────────────────────────────────────
+  - stage: Verify
+    displayName: "Post-provision verification"
+    dependsOn: Provision
+    jobs:
+      - job: Verify
+        steps:
+          - checkout: self
+          - task: PowerShell@2
+            displayName: "Install dependencies"
+            inputs:
+              targetType: inline
+              script: Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+          - task: PowerShell@2
+            displayName: "Run reconcile in WhatIf mode"
+            env:
+              TENANT_ID:     $(TenantId)
+              SPN_CLIENT_ID: $(SpnClientId)
+              SPN_SECRET:    $(SpnClientSecret)
+            inputs:
+              targetType: inline
+              script: |
+                Import-Module ./scripts/Helpers.psm1   -Force
+                Import-Module ./scripts/StateReader.psm1 -Force
+                Import-Module ./scripts/DiffEngine.psm1  -Force
+
+                $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+                $tokens   = Get-AllTokens -TenantId $env:TENANT_ID -ClientId $env:SPN_CLIENT_ID -ClientSecret $env:SPN_SECRET
+                $dvUrl    = "${{ parameters.dataverseUrl }}"
+
+                Start-Sleep -Seconds 30  # allow propagation
+
+                $state    = Get-EnvironmentCurrentState -EnvironmentId $manifest.metadata.name -Tokens $tokens -DataverseUrl $dvUrl
+                $delta    = Invoke-DiffEngine -Manifest $manifest -CurrentState $state
+
+                Write-Host "Post-provision compliance: $($delta.IsCompliant)"
+                if (-not $delta.IsCompliant) {
+                  Write-Warning "$($delta.Deltas.Count) delta item(s) detected after provisioning"
+                  $delta.Deltas | ForEach-Object { Write-Warning "  $($_.Severity): $($_.Property)" }
+                }

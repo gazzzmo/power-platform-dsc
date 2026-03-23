@@ -1,0 +1,29 @@
+# ============================================================
+# DLP Policy Template — Restrict HTTP Connectors
+# Scope: Environment-scoped
+# ============================================================
+
+apiVersion: ppd/v1
+kind: DlpPolicy
+
+metadata:
+  name: restrict-http-connectors
+  displayName: "Restrict HTTP Connectors"
+  description: "Blocks use of generic HTTP, HTTP with Azure AD, and custom connectors calling arbitrary endpoints."
+  managedBy: pp-admins
+  scope: environment
+
+spec:
+  schemaVersion: "2018-11-01"
+  environmentType: OnlyEnvironments
+
+  businessConnectors: []
+  nonBusinessConnectors: []
+
+  blockedConnectors:
+    - shared_http
+    - shared_httpwithazuread
+    - shared_webcontents
+
+  httpConnectors:
+    action: Block

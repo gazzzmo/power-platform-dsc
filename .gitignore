@@ -1,0 +1,40 @@
+# Secrets and local config — never commit these
+*.secret
+*.env
+.env
+local.settings.json
+appsettings.local.json
+
+# PowerShell local artifacts
+*.ps1.bak
+PSScriptAnalyzerSettings.psd1
+
+# Azure DevOps agent working directories
+_work/
+.taskkey
+
+# Power BI Desktop files (commit .pbit templates, not .pbix binaries)
+*.pbix
+
+# Temp files
+*.tmp
+*.log
+current-state.json
+delta-set.json
+bootstrap-plan.json
+
+# Node (if any tooling added later)
+node_modules/
+
+# Python (if any tooling added later)
+__pycache__/
+*.pyc
+.venv/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Archived environments — tracked in git history, not active
+# (Remove this line if you want archived/ to appear in git status)
+environments/archived/

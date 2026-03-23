@@ -1,0 +1,179 @@
+# ============================================================
+# Power Platform Environment Manifest
+# Environment: sales-prod
+# ============================================================
+
+apiVersion: ppd/v1
+kind: PowerPlatformEnvironment
+
+metadata:
+  name: sales-prod
+  displayName: "Sales - Production"
+  description: "Production environment for the Sales division"
+
+  owner:
+    team: sales
+    email: sales-team@contoso.com
+    entraGroupId: "00000000-0000-0000-0000-000000000001"
+
+  tags:
+    department: Sales
+    costCentre: CC-1042
+    tier: Production
+    dataClassification: General
+
+  reconciler:
+    enabled: true
+    schedule: "0 */6 * * *"
+    driftAlertChannel: "#pp-governance"
+    approvalRequired: true
+
+identity:
+  location: australiasoutheast
+  sku: Production
+  currency: AUD
+  language: 1033
+  domain: sales-prod
+  linkedAzureSubscriptionId: null
+
+dataverse:
+  enabled: true
+  audit:
+    enabled: true
+    logReadOperations: false
+    retentionDays: 90
+  pluginTraceLog: Exception
+  search:
+    relevanceSearchEnabled: true
+  ipRestrictions:
+    enabled: false
+    allowedRanges: []
+  storageCapacityAlertThreshold: 80
+
+access:
+  securityGroup:
+    entraGroupId: "00000000-0000-0000-0000-000000000002"
+    displayName: "SG - Sales Power Platform Users"
+
+  dataverseTeams:
+    - teamName: "Sales Makers"
+      entraGroupId: "00000000-0000-0000-0000-000000000003"
+      membershipType: Members
+      securityRoles:
+        - "Basic User"
+        - "Environment Maker"
+      reconcilePolicy: CreateOrUpdate
+
+    - teamName: "Sales Admins"
+      entraGroupId: "00000000-0000-0000-0000-000000000004"
+      membershipType: Members
+      securityRoles:
+        - "System Administrator"
+      reconcilePolicy: CreateOrUpdate
+
+    - teamName: "Sales Read Only"
+      entraGroupId: "00000000-0000-0000-0000-000000000005"
+      membershipType: Members
+      securityRoles:
+        - "Basic User"
+      reconcilePolicy: CreateOrUpdate
+
+  applicationUsers:
+    - clientId: "00000000-0000-0000-0000-000000000006"
+      displayName: "Sales Pipeline SPN"
+      securityRoles:
+        - "System Administrator"
+
+governance:
+  dlpPolicies:
+    - ref: baseline-tenant-dlp
+      scope: inherited
+    - ref: sales-business-dlp
+      scope: environment
+    - ref: restrict-http-connectors
+      scope: environment
+
+  managedEnvironment:
+    enabled: true
+    sharing:
+      mode: ExcludeSharingToSecurityGroups
+      maxShareLimit: 0
+    solutionChecker:
+      enforcement: Warn
+    welcomeContent:
+      enabled: true
+      url: "https://wiki.contoso.com/power-platform/sales"
+    weeklyDigest:
+      enabled: true
+    aiFeatures:
+      crossGeographyDataMovement: Disabled
+      bingSearchEnabled: false
+    ipCookieBinding:
+      enabled: false
+
+solutions:
+  - solutionUniqueName: SalesCoreComponents
+    displayName: "Sales Core Components"
+    version: "1.2.0"
+    managed: true
+    source:
+      type: AzureBlob
+      uri: "https://mystorage.blob.core.windows.net/solutions/SalesCore_1_2_0.zip"
+    upgradeStrategy: ManagedUpgrade
+    reconcilePolicy:
+      onVersionMismatch: Upgrade
+      onMissing: Install
+      onExcessVersion: Ignore
+
+  - solutionUniqueName: SalesReportingLayer
+    displayName: "Sales Reporting Layer"
+    version: "2.0.1"
+    managed: true
+    source:
+      type: AzureBlob
+      uri: "https://mystorage.blob.core.windows.net/solutions/SalesReporting_2_0_1.zip"
+    upgradeStrategy: StageAndUpgrade
+    reconcilePolicy:
+      onVersionMismatch: Alert
+      onMissing: Install
+      onExcessVersion: Ignore
+
+configuration:
+  environmentVariables:
+    - schemaName: contoso_SalesAPIEndpoint
+      value: "https://api.sales.contoso.com/v2"
+      type: String
+
+    - schemaName: contoso_SalesAPITimeout
+      value: "30"
+      type: Number
+
+    - schemaName: contoso_SalesAPIKey
+      type: Secret
+      valueRef:
+        keyVault: "kv-pp-governance"
+        secretName: "sales-api-key-prod"
+
+    - schemaName: contoso_EnableDebugLogging
+      value: "false"
+      type: Boolean
+
+  connectionReferences:
+    - logicalName: contoso_sharedSharepoint_abc123
+      displayName: "Sales SharePoint Connection"
+      connectorId: "/providers/Microsoft.PowerApps/apis/shared_sharepointonline"
+      reconcilePolicy: AlertOnMissing
+
+lifecycle:
+  decommissionDate: null
+  decommissionPolicy:
+    preDecommissionNotificationDays: 30
+    requireApproval: true
+    backupBeforeDelete: true
+    backupDestination: "https://mystorage.blob.core.windows.net/backups"
+  sandboxRefresh:
+    enabled: false
+    sourceEnvironmentRef: null
+    schedule: null
+
+overrides: []

@@ -1,0 +1,51 @@
+# ============================================================
+# DLP Policy Template — Baseline Tenant
+# Scope: All environments (tenant-wide)
+# This policy is inherited by all environments and managed
+# centrally. Do not reference this as scope: environment.
+# ============================================================
+
+apiVersion: ppd/v1
+kind: DlpPolicy
+
+metadata:
+  name: baseline-tenant-dlp
+  displayName: "Baseline Tenant DLP Policy"
+  description: "Tenant-wide baseline connector classification. Applies to all environments."
+  managedBy: pp-admins
+  scope: tenant                           # tenant | environment
+
+spec:
+  schemaVersion: "2018-11-01"
+  environmentType: AllEnvironments
+
+  # Business data group — connectors that can share data with each other
+  businessConnectors:
+    - shared_sharepointonline
+    - shared_office365
+    - shared_office365users
+    - shared_teams
+    - shared_onedriveforbusiness
+    - shared_dynamicscrmonline
+    - shared_commondataservice
+    - shared_commondataserviceforapps
+    - shared_azureblob
+    - shared_keyvault
+    - shared_outlook
+
+  # Non-business group — isolated from business connectors
+  nonBusinessConnectors:
+    - shared_twitter
+    - shared_facebook
+    - shared_linkedin
+    - shared_instagram
+
+  # Blocked — cannot be used in any app or flow
+  blockedConnectors:
+    - shared_dropbox
+    - shared_googledrive
+    - shared_googlesheets
+
+  # HTTP connector classification
+  httpConnectors:
+    action: Block                         # Block | BusinessData | NonBusinessData

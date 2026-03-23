@@ -1,0 +1,150 @@
+# pipelines/reconcile.yml
+# Drift detection and remediation pipeline.
+# Triggered by the scheduler for existing environments.
+
+trigger: none
+
+parameters:
+  - name: environmentId
+    type: string
+  - name: manifestPath
+    type: string
+  - name: dataverseUrl
+    type: string
+  - name: whatIf
+    type: boolean
+    default: false
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - group: pp-governance-secrets
+
+jobs:
+  - job: Reconcile
+    displayName: "Reconcile ${{ parameters.environmentId }}"
+    timeoutInMinutes: 20
+    steps:
+      - checkout: self
+
+      - task: PowerShell@2
+        displayName: "Install dependencies"
+        inputs:
+          targetType: inline
+          script: |
+            Install-Module powershell-yaml -Force -Scope CurrentUser -AllowClobber
+            Install-Module Az.KeyVault     -Force -Scope CurrentUser
+
+      - task: PowerShell@2
+        displayName: "Acquire tokens"
+        inputs:
+          targetType: inline
+          script: |
+            Import-Module ./scripts/Helpers.psm1 -Force
+            $tokens = Get-AllTokens -TenantId "$(TenantId)" -ClientId "$(SpnClientId)" -ClientSecret "$(SpnClientSecret)"
+            foreach ($key in $tokens.Keys) {
+              Write-Host "##vso[task.setvariable variable=Token_$key;issecret=true]$($tokens[$key])"
+            }
+
+      - task: PowerShell@2
+        displayName: "Read current state"
+        name: ReadState
+        env:
+          TOKEN_BAP:           $(Token_bap)
+          TOKEN_POWERPLATFORM: $(Token_powerplatform)
+          TOKEN_DATAVERSE:     $(Token_dataverse)
+        inputs:
+          targetType: inline
+          script: |
+            Import-Module ./scripts/Helpers.psm1    -Force
+            Import-Module ./scripts/StateReader.psm1 -Force
+
+            $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+            $tokens   = Build-TokenMap
+
+            $state = Get-EnvironmentCurrentState `
+                       -EnvironmentId $manifest.metadata.name `
+                       -Tokens        $tokens `
+                       -DataverseUrl  "${{ parameters.dataverseUrl }}"
+
+            if (-not $state.ReadComplete) {
+              Write-Warning "State read incomplete: $($state.ReadErrors -join '; ')"
+            }
+
+            $state | ConvertTo-Json -Depth 10 | Out-File ./current-state.json
+            Write-Host "State read complete: $($state.ReadComplete)"
+
+      - task: PublishPipelineArtifact@1
+        displayName: "Publish current state"
+        inputs:
+          targetPath: ./current-state.json
+          artifact:   current-state
+
+      - task: PowerShell@2
+        displayName: "Compute diff"
+        name: ComputeDiff
+        inputs:
+          targetType: inline
+          script: |
+            Import-Module ./scripts/Helpers.psm1   -Force
+            Import-Module ./scripts/StateReader.psm1 -Force
+            Import-Module ./scripts/DiffEngine.psm1  -Force
+
+            $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+            $state    = Get-Content ./current-state.json | ConvertFrom-Json
+
+            $deltaSet = Invoke-DiffEngine -Manifest $manifest -CurrentState $state
+            $deltaSet | ConvertTo-Json -Depth 10 | Out-File ./delta-set.json
+
+            Write-Host "IsCompliant:   $($deltaSet.IsCompliant)"
+            Write-Host "AutoApply:     $($deltaSet.AutoApplyItems().Count)"
+            Write-Host "NeedsApproval: $($deltaSet.ApprovalItems().Count)"
+            Write-Host "Flags:         $($deltaSet.FlagItems().Count)"
+
+            Write-Host "##vso[task.setvariable variable=IsCompliant;isOutput=true]$($deltaSet.IsCompliant)"
+            Write-Host "##vso[task.setvariable variable=HasFlags;isOutput=true]$($deltaSet.HasFlags)"
+
+      - task: PublishPipelineArtifact@1
+        displayName: "Publish delta set"
+        inputs:
+          targetPath: ./delta-set.json
+          artifact:   delta-set
+
+      - task: PowerShell@2
+        displayName: "Apply changes"
+        condition: eq(variables['ComputeDiff.IsCompliant'], 'false')
+        env:
+          TOKEN_BAP:                $(Token_bap)
+          TOKEN_POWERPLATFORM:      $(Token_powerplatform)
+          TOKEN_DATAVERSE:          $(Token_dataverse)
+          APPROVAL_FLOW_TRIGGER_URL: $(ApprovalFlowTriggerUrl)
+          RECONCILER_CALLBACK_URL:  $(ReconcilerCallbackUrl)
+          GOVERNANCE_DATAVERSE_URL: $(GovernanceDataverseUrl)
+          GOVERNANCE_ALERT_WEBHOOK: $(GovernanceAlertWebhook)
+        inputs:
+          targetType: inline
+          script: |
+            Import-Module ./scripts/Helpers.psm1    -Force
+            Import-Module ./scripts/StateReader.psm1 -Force
+            Import-Module ./scripts/DiffEngine.psm1  -Force
+            Import-Module ./scripts/ApplyLayer.psm1  -Force
+
+            $tokens   = Build-TokenMap
+            $deltaSet = Get-Content ./delta-set.json | ConvertFrom-Json -Depth 20
+            $manifest = Import-Manifest "${{ parameters.manifestPath }}"
+
+            $whatIfSwitch = if ('${{ parameters.whatIf }}' -eq 'true') { @{WhatIf=$true} } else { @{} }
+
+            $runRecord = Invoke-ApplyLayer `
+                           -DeltaSet    $deltaSet `
+                           -Tokens      $tokens `
+                           -DataverseUrl "${{ parameters.dataverseUrl }}" `
+                           -RunId       "$(Build.BuildId)" `
+                           @whatIfSwitch
+
+            Write-Host "Outcome:  $($runRecord.Outcome)"
+            Write-Host "Applied:  $($runRecord.AppliedCount)"
+            Write-Host "Failed:   $($runRecord.FailedCount)"
+
+            if ($runRecord.FailedCount -gt 0) { exit 1 }

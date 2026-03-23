@@ -1,0 +1,111 @@
+# ============================================================
+# Power Platform Environment Manifest — Developer template
+# Schema version: ppd/v1
+# Lightweight personal developer environment.
+# Managed environment disabled, permissive DLP, broad access.
+# ============================================================
+
+apiVersion: ppd/v1
+kind: PowerPlatformEnvironment
+
+metadata:
+  name: TODO-dev-yourname
+  displayName: "Dev - TODO Your Name"
+  description: "Personal developer environment for TODO Your Name"
+
+  owner:
+    team: TODO-team
+    email: TODO-yourname@contoso.com
+    entraGroupId: "TODO-entra-group-guid"
+
+  tags:
+    department: TODO-department
+    costCentre: TODO-cost-centre
+    tier: Developer
+    dataClassification: General
+
+  reconciler:
+    enabled: true
+    schedule: "0 */12 * * *"            # less frequent — developer envs change often
+    driftAlertChannel: "#pp-governance"
+    approvalRequired: false              # no approval gate for developer environments
+
+identity:
+  location: australiasoutheast
+  sku: Developer
+  currency: AUD
+  language: 1033
+  domain: TODO-dev-yourname
+  linkedAzureSubscriptionId: null
+
+dataverse:
+  enabled: true
+  audit:
+    enabled: false
+    logReadOperations: false
+    retentionDays: 30
+  pluginTraceLog: All                    # full trace logging for development
+  search:
+    relevanceSearchEnabled: false
+  ipRestrictions:
+    enabled: false
+    allowedRanges: []
+  storageCapacityAlertThreshold: 95
+
+access:
+  securityGroup:
+    entraGroupId: null                   # open access — developer env only
+    displayName: null
+
+  dataverseTeams:
+    - teamName: "TODO Developer"
+      entraGroupId: "TODO-your-entra-guid"
+      membershipType: Members
+      securityRoles:
+        - "System Administrator"
+      reconcilePolicy: CreateOrUpdate
+
+  applicationUsers: []
+
+governance:
+  dlpPolicies:
+    - ref: baseline-tenant-dlp
+      scope: inherited
+
+  managedEnvironment:
+    enabled: false
+    sharing:
+      mode: NoLimit
+      maxShareLimit: 0
+    solutionChecker:
+      enforcement: None
+    welcomeContent:
+      enabled: false
+      url: null
+    weeklyDigest:
+      enabled: false
+    aiFeatures:
+      crossGeographyDataMovement: Disabled
+      bingSearchEnabled: false
+    ipCookieBinding:
+      enabled: false
+
+solutions: []
+
+configuration:
+  environmentVariables: []
+  connectionReferences: []
+
+lifecycle:
+  decommissionDate: null
+  decommissionPolicy:
+    preDecommissionNotificationDays: 7
+    requireApproval: false
+    backupBeforeDelete: false
+    backupDestination: null
+  sandboxRefresh:
+    enabled: false
+    sourceEnvironmentRef: null
+    schedule: null
+
+overrides: []
